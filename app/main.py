@@ -21,7 +21,7 @@ from starlette.responses import Response
 
 from . import docker_stats, system_metrics
 
-app = FastAPI(title="Resource Monitor", version="0.1.0")
+app = FastAPI(title="Resource Monitor", version="0.2.0")
 
 # Optional shared-secret auth. Set MONITOR_TOKEN in the environment to
 # require a token on every request; the dashboard is then opened as
