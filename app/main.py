@@ -23,17 +23,6 @@ from . import docker_stats, system_metrics
 
 app = FastAPI(title="Resource Monitor", version="0.1.0")
 
-# Read-only CORS so browser-based dashboards (e.g. the Home Assistant
-# custom card) can poll the API cross-origin. The token middleware below
-# still gates every non-preflight request when MONITOR_TOKEN is set;
-# no write endpoint is exposed by CORS.
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["GET", "OPTIONS"],
-    allow_headers=["Authorization"],
-)
-
 # Optional shared-secret auth. Set MONITOR_TOKEN in the environment to
 # require a token on every request; the dashboard is then opened as
 # http://host:1010/?token=<MONITOR_TOKEN> (the frontend attaches it to
@@ -50,7 +39,7 @@ def _authorized(headers, query_params) -> bool:
         return True
     auth = headers.get("authorization", "")
     if auth.lower().startswith("bearer "):
-        bearer = auth.split(None, 1)[1].strip()
+        bearer = auth[len("bearer "):].strip()  # slice, not split: "Bearer " alone must not IndexError
         if bearer and secrets.compare_digest(bearer, MONITOR_TOKEN):
             return True
     return False
@@ -73,14 +62,42 @@ async def no_cache_static(request: Request, call_next):
 async def require_token(request: Request, call_next):
     """Optional bearer-token auth for all HTTP routes (API + static).
 
-    CORS preflights are let through: browsers send them without credentials,
-    and they expose no data (CORS answers them before the route runs).
+    Only requests that carry the CORS preflight signature (OPTIONS with
+    an Access-Control-Request-Method header) bypass the token gate:
+    browsers never send credentials with preflights and the answer
+    carries no data. Plain OPTIONS requests stay token-gated so the
+    static-files mount cannot serve dashboard files to anonymous probes.
+    In practice CORSMiddleware (registered outermost, below) answers
+    real preflights before this middleware ever sees them; the bypass
+    is defense-in-depth should the middleware order ever change.
     """
-    if request.method == "OPTIONS":
+    if (
+        request.method == "OPTIONS"
+        and "access-control-request-method" in request.headers
+    ):
         return await call_next(request)
     if MONITOR_TOKEN and not _authorized(request.headers, request.query_params):
         return JSONResponse({"error": "unauthorized: missing or bad token"}, status_code=401)
     return await call_next(request)
+
+
+# Read-only CORS so browser-based dashboards (e.g. the Home Assistant
+# custom card) can poll the API cross-origin. The token middleware above
+# still gates every non-preflight request when MONITOR_TOKEN is set; no
+# write endpoint is exposed by CORS.
+#
+# Registered LAST on purpose: the most recently added middleware is the
+# outermost layer, so CORSMiddleware answers preflights first and also
+# stamps Access-Control-Allow-* on 401 replies -- without it, a browser
+# would see cross-origin auth failures as opaque network errors.
+# Keep allow_credentials at its default False: the spec forbids it
+# together with allow_origins=["*"] and browsers reject the combination.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["GET", "OPTIONS"],
+    allow_headers=["Authorization"],
+)
 
 PUSH_INTERVAL = 1.5  # seconds between websocket pushes
 CONTAINER_REFRESH_EVERY = 4  # container stats are slower; refresh every Nth push
